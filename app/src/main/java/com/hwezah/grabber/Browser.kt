@@ -511,6 +511,9 @@ object Browser {
             loadWithOverviewMode = true
             useWideViewPort = true
         }
+        // White while a page is blank or still painting, not the app's black behind it, so a slow or empty page reads as
+        // loading rather than a broken black screen (the owner's ask). The page's own background paints over it.
+        w.setBackgroundColor(android.graphics.Color.WHITE)
         darken(w.settings)
         if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT)) {
             if (Prefs.blockAds) runCatching { androidx.webkit.WebViewCompat.addDocumentStartJavaScript(w, AdBlock.SHIELD_SCRIPT, setOf("*")) }
@@ -681,6 +684,25 @@ object Browser {
             travel = if (travel != 0 && (d > 0) != (travel > 0)) d else travel + d
             if (travel <= -step) { goingUp++; travel = 0 } else if (travel >= step) { goingDown++; travel = 0 }
         }
+        // Pull-to-refresh (as WatchHub's): only from the very top and only while the page can't scroll up, so it never
+        // steals a page's own scroll. A deliberate 150dp pull, then release, reloads; [pullProgress] drives the ring.
+        val pullSpan = 150 * context.resources.displayMetrics.density
+        w.setOnTouchListener { _, e ->
+            when (e.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN -> pullFrom = if (w.scrollY == 0 && !w.canScrollVertically(-1)) e.y else -1f
+                android.view.MotionEvent.ACTION_MOVE -> {
+                    if (pullFrom >= 0 && w.scrollY == 0 && !w.canScrollVertically(-1)) {
+                        pullProgress = ((e.y - pullFrom) / pullSpan).coerceIn(0f, 1.4f)
+                    } else if (pullFrom >= 0) { pullFrom = -1f; pullProgress = 0f }
+                }
+                android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
+                    if (pullFrom >= 0 && pullProgress >= 1f) reload()
+                    pullFrom = -1f
+                    pullProgress = 0f
+                }
+            }
+            false
+        }
         t.web = w
     }
 
@@ -743,6 +765,14 @@ object Browser {
     /** Counted up as the page scrolls up or down, for the address bar. */
     var goingUp by mutableIntStateOf(0)
     var goingDown by mutableIntStateOf(0)
+
+    /**
+     * Pull-to-refresh (as WatchHub's): how far (0..1+) the page has been dragged down from its very top, so the UI can
+     * show a pulling ring; at 1 on release the page reloads. Only from the top and only while the page itself can't
+     * scroll up, so it never fights a page's own scrolling.
+     */
+    var pullProgress by androidx.compose.runtime.mutableFloatStateOf(0f)
+    private var pullFrom = -1f
 
     /** A WireGuard config downloaded in the browser, into the VPN. */
     private fun takeConf(context: Context, text: String) {

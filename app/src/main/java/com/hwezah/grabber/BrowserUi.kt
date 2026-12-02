@@ -131,6 +131,20 @@ fun BrowserPage() {
                     )
                 }
             }
+        // Pull-to-refresh (as WatchHub's): a ring that eases down and fills as the page is drawn down from its top,
+        // released past the line it reloads. Driven by [Browser.pullProgress] from the page's own touch.
+        val pull = Browser.pullProgress
+        if (pull > 0.02f) Box(
+            Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = (60 + 26 * pull.coerceAtMost(1.4f)).dp)
+                .size(34.dp).clip(RoundedCornerShape(50)).frost(RoundedCornerShape(50)),
+            contentAlignment = Alignment.Center,
+        ) {
+            androidx.compose.material3.CircularProgressIndicator(
+                progress = { pull.coerceIn(0.05f, 1f) },
+                modifier = Modifier.size(21.dp), color = Ink.red, strokeWidth = 2.dp,
+                trackColor = Color.White.copy(alpha = 0.25f),
+            )
+        }
         // Over the page's top: the address bar (sliding up reading down, back going up), the load line and the stopped-jump bar.
         Column(Modifier.align(Alignment.TopCenter).fillMaxWidth().statusBarsPadding()) {
             // The bar: tabs, the address, what's on the page to download, and the menu.
@@ -177,7 +191,12 @@ fun BrowserPage() {
                                 ),
                             ),
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
-                            keyboardActions = KeyboardActions(onGo = { Browser.go(input); focus.clearFocus() }),
+                            // Go with the same address (or a blank box) reloads, so Go always refreshes — and reload revives a dead page.
+                            keyboardActions = KeyboardActions(onGo = {
+                                val t = input.trim()
+                                if (t.isNotEmpty() && t != Browser.url) Browser.go(t) else Browser.reload()
+                                focus.clearFocus()
+                            }),
                         )
                     }
                     // The clear X, bigger.
@@ -200,8 +219,10 @@ fun BrowserPage() {
                 }
             }
             }
-            Box(Modifier.fillMaxWidth().height(2.dp)) {
-                if (Browser.loading) Box(Modifier.fillMaxWidth(Browser.progress / 100f).height(2.dp).background(Ink.red))
+            // A thin loading strip flush under the bar: progress in the accent on a faint white track (the owner's ask),
+            // so a page still coming always shows. A sliver stays until it's done.
+            if (Browser.loading) Box(Modifier.fillMaxWidth().height(3.dp).background(Color.White.copy(alpha = 0.14f))) {
+                Box(Modifier.fillMaxWidth((Browser.progress / 100f).coerceIn(0.04f, 1f)).height(3.dp).background(Ink.red))
             }
             // A jump to another site was stopped: say where, with a way through.
             Browser.tab.stopped?.let { to ->
