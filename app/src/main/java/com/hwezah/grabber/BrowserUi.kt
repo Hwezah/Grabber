@@ -266,7 +266,7 @@ fun BrowserPage() {
         ) {
             Column(Modifier.padding(horizontal = CARD)) {
                 if (Browser.url.isNotBlank())
-                    SheetRow(L.drawable.lucide_ic_download, "Grab this page's video", { menu = false; Capture.offer(Browser.url, Browser.title, browser = true) }, tint = Ink.green)
+                    SheetRow(L.drawable.lucide_ic_download, "Grab this page's video", { menu = false; Capture.offer(Browser.url, Browser.title, browser = true, page = Browser.url) }, tint = Ink.green)
                 SheetRow(if (Browser.tab.incognito) L.drawable.lucide_ic_venetian_mask else L.drawable.lucide_ic_plus, if (Browser.tab.incognito) "New incognito tab" else "New tab", { Browser.newTab(incognito = Browser.tab.incognito); menu = false })
                 SheetRow(L.drawable.lucide_ic_x, "Close tab", { Browser.close(Browser.current); menu = false })
                 // This page bookmarked or not: a switch.
@@ -342,7 +342,7 @@ fun BrowserPage() {
                 if (site) {
                     SheetRow(L.drawable.lucide_ic_download, "Grab this page's video", {
                         picking = false
-                        Capture.offer(Browser.url, Browser.title, browser = true)
+                        Capture.offer(Browser.url, Browser.title, browser = true, page = Browser.url)
                     }, tint = Ink.green)
                     Spacer(Modifier.height(4.dp))
                 }
@@ -351,7 +351,7 @@ fun BrowserPage() {
                     Browser.found.forEach { s ->
                         Tap({
                             picking = false
-                            Capture.offer(s.url, s.title.ifBlank { null }, Browser.headersFor(s), browser = true)
+                            Capture.offer(s.url, s.title.ifBlank { null }, Browser.headersFor(s), browser = true, page = s.page.ifBlank { Browser.url })
                         }, Modifier.fillMaxWidth(), RoundedCornerShape(6.dp)) {
                             Row(Modifier.padding(vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) {

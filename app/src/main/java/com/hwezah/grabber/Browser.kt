@@ -567,7 +567,7 @@ object Browser {
                 val k = kindOf(u.toString())
                 if (k != null && !k.startsWith("Stream")) {
                     val name = u.lastPathSegment?.let { runCatching { java.net.URLDecoder.decode(it, "UTF-8") }.getOrDefault(it) }
-                    Capture.offer(u.toString(), name, headersFor(Sniffed(u.toString(), k, t.url, t.title)), browser = true)
+                    Capture.offer(u.toString(), name, headersFor(Sniffed(u.toString(), k, t.url, t.title)), browser = true, page = t.url)
                     return true
                 }
                 if (u.scheme != "http" && u.scheme != "https") return true
@@ -663,12 +663,12 @@ object Browser {
                 } else kotlin.concurrent.thread(name = "grabber-conf") {
                     val text = fetchText(url, headersFor(Sniffed(url, "File", t.url, name)) + ("User-Agent" to ua))
                     if (text != null && "[Interface]" in text) takeConf(context, text)
-                    else main.post { Capture.offer(url, name, headersFor(Sniffed(url, "File", t.url, name)) + ("User-Agent" to ua), browser = true) }
+                    else main.post { Capture.offer(url, name, headersFor(Sniffed(url, "File", t.url, name)) + ("User-Agent" to ua), browser = true, page = t.url) }
                 }
                 return@setDownloadListener
             }
             val s = Sniffed(url, "File", t.url, name)
-            Capture.offer(url, name, headersFor(s) + ("User-Agent" to ua), browser = true)
+            Capture.offer(url, name, headersFor(s) + ("User-Agent" to ua), browser = true, page = t.url)
         }
         w.addJavascriptInterface(object {
             @android.webkit.JavascriptInterface fun take(text: String) { takeConf(context, text) }

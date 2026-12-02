@@ -30,9 +30,11 @@ object Rescue {
 
     private fun say(text: String) { main.post { Updater.app?.let { Toast.makeText(it, text, Toast.LENGTH_LONG).show() } } }
 
-    /** The page the file came from (its Referer), or the site it's on. */
+    /** The exact page the file was grabbed from (1DM-style); the Referer is only a fallback for older downloads, since
+     *  it's often the site root or an embed rather than the video's own page. */
     fun pageOf(item: Item): String? =
-        item.headers.entries.firstOrNull { it.key.equals("Referer", true) }?.value?.takeIf { it.startsWith("http") }
+        item.sourcePage.takeIf { it.startsWith("http") }
+            ?: item.headers.entries.firstOrNull { it.key.equals("Referer", true) }?.value?.takeIf { it.startsWith("http") }
             ?: item.source.takeIf { it.startsWith("http") }
             ?: runCatching { Uri.parse(item.url).let { "${it.scheme}://${it.host}/" } }.getOrNull()
 

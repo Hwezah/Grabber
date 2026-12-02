@@ -16,20 +16,25 @@ object Capture {
     /** Headers a download needs (the browser's page as Referer, its cookies). */
     var pendingHeaders by mutableStateOf<Map<String, String>>(emptyMap())
 
+    /** The exact browser page this grab came from, kept for the download so "Find it again on its page" returns to the
+     *  very video rather than the Referer's homepage or embed. */
+    var pendingPage by mutableStateOf("")
+
     /** Offers [text] in the in-app sheet, with its [title] and [headers] if known. */
     /** The sheet open now was opened by Grabber's browser: its downloads go under Browser/. */
     var fromBrowser = false
 
-    fun offer(text: String, title: String?, headers: Map<String, String> = emptyMap(), browser: Boolean = false) {
+    fun offer(text: String, title: String?, headers: Map<String, String> = emptyMap(), browser: Boolean = false, page: String = "") {
         // Looking for a fresh link to a stopped download: a match carries it on instead of starting another.
-        if (browser && Rescue.target != null && Rescue.offer(text.trim(), headers) { show(text, title, headers, browser) }) return
-        show(text, title, headers, browser)
+        if (browser && Rescue.target != null && Rescue.offer(text.trim(), headers) { show(text, title, headers, browser, page) }) return
+        show(text, title, headers, browser, page)
     }
 
-    private fun show(text: String, title: String?, headers: Map<String, String>, browser: Boolean) {
+    private fun show(text: String, title: String?, headers: Map<String, String>, browser: Boolean, page: String = "") {
         fromBrowser = browser
         pendingTitle = title
         pendingHeaders = headers
+        pendingPage = page.takeIf { it.startsWith("http", true) } ?: ""
         pending = text
     }
 

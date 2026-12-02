@@ -59,6 +59,9 @@ data class Item(
     val format: String = "",
     /** Found in Grabber's browser: saved under Browser/<type> instead of the main folders. */
     val browser: Boolean = false,
+    /** The exact web page it was grabbed from (not the Referer, often the site root or an embed): "Find it again on
+     *  its page" returns here, so the viewer lands back on the very video, as 1DM does. */
+    val sourcePage: String = "",
 ) {
     val progress get() = if (size > 0) (done.toFloat() / size).coerceIn(0f, 1f) else 0f
 }
@@ -123,6 +126,7 @@ object Downloads {
                 Item(id = base + i, url = u, source = u, hint = hint, headers = headers, fixedName = title,
                     kind = kind, files = files, sequential = sequential, format = format,
                     browser = Capture.fromBrowser && Capture.pending != null,
+                    sourcePage = if (Capture.fromBrowser) Capture.pendingPage else "",
                     state = if (start) State.Queued else State.Paused,
                     category = when {
                         kind == Kind.Torrent -> Category.Torrents
@@ -292,6 +296,7 @@ object Downloads {
                 put("segments", i.segments); put("done", i.done); put("created", i.created); put("finished", i.finished)
                 i.fixedName?.let { put("fixedName", it) }
                 if (i.browser) put("browser", true)
+                if (i.sourcePage.isNotEmpty()) put("sourcePage", i.sourcePage)
                 put("source", i.source); put("hint", i.hint); put("kind", i.kind.name); put("files", i.files); put("sequential", i.sequential); put("format", i.format)
             })
         }
@@ -315,6 +320,7 @@ object Downloads {
                 created = o.optLong("created"), finished = o.optLong("finished"),
                 fixedName = o.optString("fixedName").ifEmpty { null },
                 browser = o.optBoolean("browser"),
+                sourcePage = o.optString("sourcePage"),
                 kind = runCatching { Kind.valueOf(o.optString("kind")) }.getOrDefault(Kind.Http),
                 source = o.optString("source"), hint = o.optString("hint"),
                 files = o.optString("files"), sequential = o.optBoolean("sequential"), format = o.optString("format"),
