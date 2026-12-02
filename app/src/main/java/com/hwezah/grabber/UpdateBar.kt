@@ -55,6 +55,11 @@ import com.hwezah.grabber.design.grain
 fun UpdateBar(modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val s = Updater.status
+    // Android's install prompt is an Activity a background receiver often can't start, so launch it here from the
+    // foreground the moment it's pending — this reliably brings it up instead of leaving "Installing…" stuck.
+    LaunchedEffect(Updater.confirmIntent) {
+        Updater.confirmIntent?.let { runCatching { context.startActivity(it.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) } }
+    }
     if (s is Updater.Status.None || Updater.dismissed) return
     // A short rise with a little spring at the end.
     val rise = remember { Animatable(0f) }
@@ -74,6 +79,8 @@ fun UpdateBar(modifier: Modifier = Modifier) {
     }
     val action = when (s) {
         is Updater.Status.Downloaded, Updater.Status.NeedsPermission -> "Install"
+        // Stuck on "Installing…" because the prompt didn't come up: a tap re-opens Android's install screen.
+        Updater.Status.Installing -> if (Updater.confirmIntent != null) "Install" else null
         is Updater.Status.Failed -> if (Updater.last != null || Updater.fetched != null) "Retry" else null
         else -> null
     }
@@ -120,7 +127,10 @@ fun UpdateBar(modifier: Modifier = Modifier) {
             if (detail.isNotEmpty()) withStyle(SpanStyle(color = Ink.muted, fontSize = 13.sp)) { append("  ·  $detail") }
         }
         Text(line, Modifier.weight(1f), style = Type.label.copy(fontSize = 13.5.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
-        if (action != null) Tap({ Updater.update(context) }, shape = RoundedCornerShape(10.dp)) { pressed ->
+        if (action != null) Tap({
+            if (s is Updater.Status.Installing) Updater.confirmIntent?.let { runCatching { context.startActivity(it.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) } }
+            else Updater.update(context)
+        }, shape = RoundedCornerShape(10.dp)) { pressed ->
             Box(
                 Modifier.height(34.dp).clip(RoundedCornerShape(10.dp)).background(lerp(Ink.red, Color.Black, if (pressed) 0.28f else 0.12f), RoundedCornerShape(10.dp)).grain().padding(horizontal = 13.dp),
                 contentAlignment = Alignment.Center,

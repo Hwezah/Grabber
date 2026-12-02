@@ -47,6 +47,13 @@ object Updater {
 
     private const val RELEASE = "https://api.github.com/repos/Hwezah/Grabber/releases/tags/grabber-latest"
     var status by mutableStateOf<Status>(Status.None)
+    /**
+     * When Android needs the viewer to confirm the install, the intent that opens its prompt. A background
+     * [BroadcastReceiver] often can't start that Activity on Android 10+ (the prompt silently never showed and the bar
+     * sat on "Installing…" forever), so it's handed to the foreground [UpdateBar], which launches it reliably and keeps
+     * it so the viewer can re-open the prompt if they dismissed it.
+     */
+    var confirmIntent by mutableStateOf<android.content.Intent?>(null)
     var dismissed by mutableStateOf(false)
     private var lastCheck = 0L
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -202,12 +209,14 @@ class UpdateReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         when (intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)) {
             PackageInstaller.STATUS_PENDING_USER_ACTION -> {
-                IntentCompat.getParcelableExtra(intent, Intent.EXTRA_INTENT, Intent::class.java)?.let {
-                    runCatching { context.startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
-                }
+                val confirm = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_INTENT, Intent::class.java)
+                // Hand it to the foreground bar (which can reliably start the prompt), and also try here — a background
+                // start is often blocked on Android 10+, which left the prompt never showing and "Installing…" stuck.
+                Updater.confirmIntent = confirm
+                confirm?.let { runCatching { context.startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } }
             }
-            PackageInstaller.STATUS_SUCCESS -> Updater.status = Updater.Status.None
-            else -> Updater.status = Updater.Status.Failed(intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE) ?: "Install cancelled")
+            PackageInstaller.STATUS_SUCCESS -> { Updater.confirmIntent = null; Updater.status = Updater.Status.None }
+            else -> { Updater.confirmIntent = null; Updater.status = Updater.Status.Failed(intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE) ?: "Install cancelled") }
         }
     }
 }
