@@ -139,11 +139,11 @@ fun BrowserPage() {
                 enter = androidx.compose.animation.slideInVertically { -it } + androidx.compose.animation.fadeIn(),
                 exit = androidx.compose.animation.slideOutVertically { -it } + androidx.compose.animation.fadeOut(),
             ) {
-            // One frosted container for the whole bar, barely rounded; the address has no box, only its green cursor.
-            val barShape = RoundedCornerShape(14.dp)
+            // One flat frosted bar across the whole top — no float, no rounding, no side or top margin (as WatchHub's);
+            // the address has no box, only its green cursor. The load line sits flush under it.
+            val barShape = RoundedCornerShape(0.dp)
             Row(
-                Modifier.padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 8.dp).fillMaxWidth().height(58.dp)
-                    .clip(barShape).background(Ink.surface).frost(barShape).padding(start = 6.dp, end = 2.dp),
+                Modifier.fillMaxWidth().height(58.dp).background(Ink.surface).frost(barShape).padding(start = 10.dp, end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 // Tabs: a squircle with how many are open; an incognito tab shows the mask instead.

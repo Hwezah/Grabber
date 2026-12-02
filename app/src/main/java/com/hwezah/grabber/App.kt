@@ -35,6 +35,7 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import kotlinx.coroutines.flow.drop
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -74,8 +75,20 @@ fun App() {
         }
         // The floating bar slips away while you scroll down and comes back when you scroll up.
         var barShown by remember { mutableStateOf(true) }
-        // The browser is full screen with no tab bar; Back leaves it once the page has nowhere to go back to.
-        val navShown = if (tab == Tab.Browser) false else barShown
+        // In the browser the app nav rides the page's scroll (as WatchHub's): hidden as the page is read down, back on a
+        // pull-up and whenever a new page opens, so it's always reachable rather than gone for good. (A WebView's scroll
+        // bypasses Compose nested scroll, so it drives the nav through [Browser.goingUp]/[Browser.goingDown] instead.)
+        var browserNav by remember { mutableStateOf(true) }
+        val tabNow by androidx.compose.runtime.rememberUpdatedState(tab)
+        LaunchedEffect(tab, Browser.url, Browser.current) { if (tab == Tab.Browser) browserNav = true }
+        LaunchedEffect(Unit) {
+            androidx.compose.runtime.snapshotFlow { Browser.goingUp }.drop(1).collect { if (tabNow == Tab.Browser) browserNav = true }
+        }
+        LaunchedEffect(Unit) {
+            androidx.compose.runtime.snapshotFlow { Browser.goingDown }.drop(1).collect { if (tabNow == Tab.Browser && Browser.url.isNotBlank()) browserNav = false }
+        }
+        // The browser is full screen; Back leaves it once the page has nowhere to go back to.
+        val navShown = if (tab == Tab.Browser) browserNav else barShown
         androidx.activity.compose.BackHandler(tab == Tab.Browser && !Browser.canBack && !Browser.fullScreen) { tab = Tab.Downloads }
         // An incognito tab on screen: no screenshots, and a blank card in Recents.
         val activity = androidx.compose.ui.platform.LocalContext.current as? android.app.Activity
