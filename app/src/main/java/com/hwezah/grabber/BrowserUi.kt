@@ -140,10 +140,11 @@ fun BrowserPage() {
                 exit = androidx.compose.animation.slideOutVertically { -it } + androidx.compose.animation.fadeOut(),
             ) {
             // One flat frosted bar across the whole top — no float, no rounding, no side or top margin (as WatchHub's);
-            // the address has no box, only its green cursor. The load line sits flush under it.
+            // the address has no box, only its green cursor. The load line sits flush under it. It uses the same frosted
+            // base as the app's nav bar ([PillBar]: Ink.bg at alpha 0.02), so the two match (the owner's ask).
             val barShape = RoundedCornerShape(0.dp)
             Row(
-                Modifier.fillMaxWidth().height(58.dp).background(Ink.surface).frost(barShape).padding(start = 10.dp, end = 4.dp),
+                Modifier.fillMaxWidth().height(58.dp).frost(barShape, Ink.bg, alpha = 0.02f).padding(start = 10.dp, end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 // Tabs: a squircle with how many are open; an incognito tab shows the mask instead.
