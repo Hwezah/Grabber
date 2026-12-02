@@ -116,6 +116,17 @@
                 android:value="User-started file downloads that run until finished" />
         </service>
 
+        <!-- Whole-phone ad blocking without the WireGuard tunnel: a DNS-only VpnService that
+             holds BIND_VPN_SERVICE and answers the VpnService action. -->
+        <service
+            android:name=".AdShieldService"
+            android:exported="false"
+            android:permission="android.permission.BIND_VPN_SERVICE">
+            <intent-filter>
+                <action android:name="android.net.VpnService" />
+            </intent-filter>
+        </service>
+
         <receiver
             android:name=".UpdateReceiver"
             android:exported="false" />

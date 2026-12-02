@@ -124,6 +124,8 @@ object Vpn {
         Secrets.init(app)
         sp = app.getSharedPreferences("vpn", Context.MODE_PRIVATE)
         if (sp.getBoolean("on", false) && hasConfig() && VpnService.prepare(app) == null) connect()
+        // No WireGuard to bring back, but whole-phone ad blocking left on: the DNS-only shield comes up (if Android still allows it).
+        else if (blockAds && AdShield.ready(app)) AdShield.start(app)
     }
 
     fun hasConfig() = !Secrets.get(CONFIG).isNullOrBlank()
@@ -139,6 +141,30 @@ object Vpn {
             sp.edit().putBoolean("onlyApp", v).apply()
             if (state == VpnState.ON) connect()
         }
+
+    /**
+     * Block ads and trackers across the whole phone, as WatchHub's (off by default). Android allows one VPN at a time,
+     * so this shares the slot with WireGuard: while the VPN is on it rides the tunnel's DNS (the config's DNS swapped
+     * for an ad-blocking resolver — whole phone with [onlyApp] off, Grabber only with it on); while the VPN is off the
+     * DNS-only [AdShield] runs on its own. Flipping this reconnects the tunnel or starts/stops the shield as needed.
+     */
+    var blockAds: Boolean
+        get() = sp.getBoolean("blockAds", false)
+        set(v) {
+            sp.edit().putBoolean("blockAds", v).apply()
+            version++
+            if (state == VpnState.ON) connect() else syncAdShield()
+        }
+
+    /**
+     * Keep the one VPN slot used by whichever is wanted: WireGuard owns it when up (ad blocking then rides its DNS),
+     * otherwise the DNS-only [AdShield] runs when whole-phone ad blocking is on. Called whenever either toggle changes.
+     */
+    private fun syncAdShield() {
+        if (!::app.isInitialized) return
+        if (state == VpnState.ON || state == VpnState.CONNECTING) { AdShield.stop(app); return }
+        if (blockAds && AdShield.ready(app)) AdShield.start(app) else AdShield.stop(app)
+    }
 
     /** A config file's text, checked before it's kept. Null when it's fine, else why not. */
     fun import(raw: String): String? {
@@ -170,10 +196,12 @@ object Vpn {
         state = VpnState.CONNECTING
         error = null
         sp.edit().putBoolean("on", true).apply()
+        // The WireGuard tunnel is about to take the one VPN slot, so the DNS-only shield steps aside.
+        AdShield.stop(app)
         scope.launch {
             runCatching {
                 val b = backend ?: GoBackend(app).also { backend = it }
-                val config = Config.parse(wireguardForApp(text, app.packageName, onlyApp).byteInputStream())
+                val config = Config.parse(wireguardForApp(text, app.packageName, onlyApp, blockAds).byteInputStream())
                 // From the top: a change of mode or config takes effect.
                 runCatching { b.setState(tunnel, Tunnel.State.DOWN, null) }
                 b.setState(tunnel, Tunnel.State.UP, config)
@@ -189,24 +217,34 @@ object Vpn {
         scope.launch {
             runCatching { backend?.setState(tunnel, Tunnel.State.DOWN, null) }
             state = VpnState.OFF
+            // Slot's free again: bring the DNS-only ad shield back if whole-phone blocking is wanted.
+            syncAdShield()
         }
     }
 }
 
 /**
  * A WireGuard config made for Grabber: any app list taken out of [Interface], and with [onlyApp]
- * `IncludedApplications = pkg`, so only Grabber's traffic goes through. A peer without a keep-alive gets one every
- * 25 s, so mobile networks don't drop a quiet tunnel.
+ * `IncludedApplications = pkg`, so only Grabber's traffic goes through. With [blockAds], the config's own `DNS` is
+ * replaced by [AD_FILTER_DNS], so everything the tunnel carries resolves through an ad-blocking resolver. A peer
+ * without a keep-alive gets one every 25 s, so mobile networks don't drop a quiet tunnel.
  */
-fun wireguardForApp(conf: String, pkg: String, onlyApp: Boolean): String {
+fun wireguardForApp(conf: String, pkg: String, onlyApp: Boolean, blockAds: Boolean = false): String {
     val out = StringBuilder()
     var section = ""
-    var added = false
+    var addedApps = false
+    var addedDns = false
     val keepalive = conf.lineSequence().any { it.trim().substringBefore('=').trim().equals("PersistentKeepalive", true) }
+    // What's injected into [Interface] as it closes (another section starts, or the file ends).
+    fun closeInterface() {
+        if (!section.equals("[Interface]", true)) return
+        if (onlyApp && !addedApps) { out.append("IncludedApplications = $pkg\n"); addedApps = true }
+        if (blockAds && !addedDns) { out.append("DNS = ${AD_FILTER_DNS.joinToString(", ")}\n"); addedDns = true }
+    }
     conf.lineSequence().forEach { line ->
         val t = line.trim()
         if (t.startsWith("[") && t.endsWith("]")) {
-            if (section.equals("[Interface]", true) && onlyApp && !added) { out.append("IncludedApplications = $pkg\n"); added = true }
+            closeInterface()
             section = t
         }
         if (!keepalive && section.equals("[Peer]", true) && t.substringBefore('=').trim().equals("Endpoint", true)) {
@@ -215,9 +253,11 @@ fun wireguardForApp(conf: String, pkg: String, onlyApp: Boolean): String {
         }
         val key = t.substringBefore('=').trim()
         if (section.equals("[Interface]", true) && (key.equals("IncludedApplications", true) || key.equals("ExcludedApplications", true))) return@forEach
+        // Blocking ads means we set the DNS ourselves, so the config's own DNS line is dropped.
+        if (blockAds && section.equals("[Interface]", true) && key.equals("DNS", true)) return@forEach
         out.append(line).append('\n')
     }
-    if (section.equals("[Interface]", true) && onlyApp && !added) out.append("IncludedApplications = $pkg\n")
+    closeInterface()
     return out.toString().trimEnd() + "\n"
 }
 
@@ -286,6 +326,24 @@ fun VpnSettings() {
                 Text("Downloads, the Browser and video sites go through it; the rest of the phone doesn't. Off: the whole phone.", style = Type.meta)
             }
             Toggle(onlyApp, { onlyApp = it; Vpn.onlyApp = it })
+        }
+        // Whole-phone ad blocking (as WatchHub's): rides the tunnel's DNS when the VPN is on, else a tiny DNS-only VPN
+        // ([AdShield]). Works with or without a WireGuard config. Asks Android for VPN leave the first time it's turned on.
+        var blockAds by remember { mutableStateOf(Vpn.blockAds) }
+        val allowShield = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+            if (r.resultCode == Activity.RESULT_OK) { blockAds = true; Vpn.blockAds = true } else say("Ad blocking needs Android's leave to run a VPN")
+        }
+        Row(Modifier.fillMaxWidth().padding(top = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                Text("Block ads across the phone", style = Type.label.copy(fontWeight = FontWeight.SemiBold))
+                Text("Drops ad and tracker domains for every app, not just the Browser. Uses the one VPN slot.", style = Type.meta)
+            }
+            Toggle(blockAds, { want ->
+                if (!want) { blockAds = false; Vpn.blockAds = false }
+                // With the WireGuard VPN already allowed/on, no second prompt is needed; otherwise ask for VPN leave first.
+                else if (Vpn.state == VpnState.ON || Vpn.permission() == null) { blockAds = true; Vpn.blockAds = true }
+                else Vpn.permission()?.let { allowShield.launch(it) }
+            })
         }
         Button(if (has) "Replace config file" else "Import config file", { pick.launch(arrayOf("*/*")) }, Modifier.padding(top = 16.dp).fillMaxWidth(), icon = L.drawable.lucide_ic_upload, compact = true)
         var pasting by remember { mutableStateOf(false) }
