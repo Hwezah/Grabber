@@ -54,6 +54,8 @@ class BTab(val id: Long, val incognito: Boolean = false) {
     var pass: String? = null
     /** When the viewer last opened an address here (typed, a bookmark): the page's own redirects on its way in go through. */
     @Volatile var openedAt = 0L
+    /** When this tab's page last started loading: a Go or Reload that starts nothing finds its page dead (revive). */
+    @Volatile var startedAt = 0L
     /** When this tab was last shown: the least recently used give their pages back first. */
     var usedAt = System.currentTimeMillis()
     /** A window a page opened, already loading: taken as this tab's page rather than loaded again. */
@@ -331,6 +333,24 @@ object Browser {
         t.loading = false
     }
 
+    /**
+     * [t]'s page took a Go or Reload and started nothing: a dead page (its engine killed for memory or hung) — black,
+     * no loading line, until the app was swiped away. A fresh page for the tab, loading [url]. (As WatchHub's.)
+     */
+    private fun revive(t: BTab, url: String) {
+        if (t !in tabs) return
+        kill(t)
+        t.url = url
+        t.openedAt = System.currentTimeMillis()
+        rebuilt++
+    }
+
+    /** A few seconds after asking [t]'s page to load, check it actually started; else revive it. */
+    private fun watchStart(t: BTab, url: String) {
+        val before = t.startedAt
+        main.postDelayed({ if (t.startedAt == before && url.isNotBlank() && t in tabs) revive(t, url) }, 5_000)
+    }
+
     private fun trimPages(keep: BTab) {
         tabs.filter { it.web != null && it !== keep }.sortedByDescending { it.usedAt }.drop(MAX_LIVE - 1).forEach { kill(it) }
     }
@@ -411,12 +431,15 @@ object Browser {
                 }
                 return@thread
             }
-            t0.children.addAll(variants.map { it.url })
+            val mine = variants.mapTo(HashSet()) { it.url }
+            t0.children.addAll(mine)
             // Every quality runs as long as the others: measure one, then size each by its bitrate.
             val dur = measure(variants.last().url, headers)?.first ?: 0.0
             main.post {
                 val at = found.indexOfFirst { it.url == s.url }.coerceAtLeast(0)
-                found.removeAll { it.url == s.url || it.url in t0.children }
+                // Only this master and the bare rows for its own variants come out — not every child in the tab, which
+                // wiped an earlier HLS master's quality rows when a page carried a second stream (as WatchHub caught).
+                found.removeAll { it.url == s.url || it.url in mine }
                 val best = variants.first()
                 val rows = listOf(s.copy(kind = "Best quality · ${best.label}", detail = "Picks the best when downloading" + (if (dur > 0) " · " + length(dur) else ""))) +
                     variants.map { v ->
@@ -556,6 +579,7 @@ object Browser {
             }
 
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+                t.startedAt = System.currentTimeMillis()
                 // Older WebViews without start-of-page scripts: the shield and media watch as early as they allow.
                 if (!androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT)) {
                     if (Prefs.blockAds) runCatching { view.evaluateJavascript(AdBlock.SHIELD_SCRIPT, null) }
@@ -781,7 +805,10 @@ object Browser {
             else -> (ENGINES.firstOrNull { it.first == Prefs.searchEngine } ?: ENGINES.first()).second + java.net.URLEncoder.encode(t, "UTF-8")
         }
         tab.openedAt = System.currentTimeMillis()
-        tab.web?.loadUrl(target)
+        tab.stopped = null
+        // A page that's dead (engine killed, hung) is made anew on the tab's address rather than left black.
+        val w = tab.web
+        if (w != null && w !in dead) { w.loadUrl(target); watchStart(tab, target) } else { tab.web = null; tab.url = target; rebuilt++ }
     }
 
     fun applySettings() {
@@ -826,5 +853,13 @@ object Browser {
 
     fun back() = tab.web?.takeIf { it.canGoBack() }?.goBack()
     fun forward() = tab.web?.takeIf { it.canGoForward() }?.goForward()
-    fun reload() = tab.web?.reload()
+
+    /** Reload; a page that's dead (or gone) is made anew on the tab's address (revive). */
+    fun reload() {
+        val t = tab
+        val w = t.web
+        if (w == null || w in dead) { if (t.url.isNotBlank()) revive(t, t.url); return }
+        w.reload()
+        watchStart(t, t.url)
+    }
 }
