@@ -5,6 +5,8 @@ import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.webkit.CookieManager
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
@@ -133,12 +135,57 @@ class SignInActivity : ComponentActivity() {
                         WebView(ctx).apply {
                             settings.javaScriptEnabled = true
                             settings.domStorageEnabled = true
+                            // Google (and the others) refuse sign-in inside an app's WebView by its "wv" mark: the page is
+                            // given Chrome's own identity instead, as the Browser does, or the sign-in form never appears.
+                            settings.userAgentString = settings.userAgentString.replace("; wv", "").replace(Regex("""Version/\d+\.\d+\s"""), "")
+                            // These sign-ins run their steps (pick an account, 2-step, consent) in pop-up windows. With
+                            // windows off, Android loads each in place of the page, which leaves a black screen — the same
+                            // black-out the Browser fixed. So windows are on, and each pop-up is sent back into this WebView.
+                            settings.setSupportMultipleWindows(true)
+                            settings.javaScriptCanOpenWindowsAutomatically = true
+                            settings.loadWithOverviewMode = true
+                            settings.useWideViewPort = true
+                            // White while a page is blank or still painting, not the app's background behind it — so a slow
+                            // or empty sign-in page reads as loading rather than a broken black screen.
+                            setBackgroundColor(android.graphics.Color.WHITE)
                             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-                            webViewClient = WebViewClient()
+                            webViewClient = object : WebViewClient() {
+                                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                                    val u = request.url
+                                    if (u.scheme != "http" && u.scheme != "https") return true   // an app link (intent:, market:) has nowhere to go here
+                                    view.loadUrl(u.toString())
+                                    return true
+                                }
+                                // The page engine dying shouldn't take the sign-in screen with it.
+                                override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
+                                    runCatching { (view.parent as? android.view.ViewGroup)?.removeView(view); view.destroy() }
+                                    return true
+                                }
+                            }
+                            webChromeClient = object : WebChromeClient() {
+                                // A sign-in pop-up: load its destination in this same WebView instead of opening a window.
+                                override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: android.os.Message): Boolean {
+                                    val transport = resultMsg.obj as? WebView.WebViewTransport ?: return false
+                                    val relay = WebView(view.context).apply {
+                                        settings.javaScriptEnabled = true
+                                        webViewClient = object : WebViewClient() {
+                                            override fun shouldOverrideUrlLoading(v: WebView, request: WebResourceRequest): Boolean {
+                                                view.loadUrl(request.url.toString())
+                                                runCatching { destroy() }
+                                                return true
+                                            }
+                                        }
+                                    }
+                                    transport.webView = relay
+                                    resultMsg.sendToTarget()
+                                    return true
+                                }
+                            }
                             loadUrl(site.login)
                         }
                     },
                     modifier = Modifier.weight(1f).fillMaxWidth(),
+                    onRelease = { runCatching { it.destroy() } },
                 )
             }
         }
