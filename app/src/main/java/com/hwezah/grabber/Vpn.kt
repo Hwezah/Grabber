@@ -123,6 +123,12 @@ object Vpn {
         app = context.applicationContext
         Secrets.init(app)
         sp = app.getSharedPreferences("vpn", Context.MODE_PRIVATE)
+        // One-time: the whole-phone VPN is off by default, so an install that had it on from a previous build is turned
+        // off once here (the owner's ask). Reversible — the VPN page turns either back on. Runs before the restart below.
+        if (!sp.getBoolean("resetOnce", false)) {
+            sp.edit().putBoolean("resetOnce", true).putBoolean("on", false).putBoolean("blockAds", false).apply()
+            runCatching { AdShield.stop(app) }
+        }
         if (sp.getBoolean("on", false) && hasConfig() && VpnService.prepare(app) == null) connect()
         // No WireGuard to bring back, but whole-phone ad blocking left on: the DNS-only shield comes up (if Android still allows it).
         else if (blockAds && AdShield.ready(app)) AdShield.start(app)
