@@ -10,12 +10,17 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.Call
+import okhttp3.Dns
 import okhttp3.Headers
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
+import okhttp3.dnsoverhttps.DnsOverHttps
 import java.io.IOException
+import java.net.InetAddress
+import java.net.UnknownHostException
 import java.nio.ByteBuffer
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.coroutineContext
@@ -39,11 +44,35 @@ class NoResumeException : IOException("The server won't continue this download f
 
 object Http {
     /**
+     * Resolves host names through the phone's own DNS first; only when that can't answer (a filtering DNS or an
+     * ad-block VPN dropping the lookup — what left the GitHub update check "unable to resolve host api.github.com")
+     * does it fall back to DNS-over-HTTPS. DoH runs over port 443 to Cloudflare, found by its fixed IPs, so it reaches
+     * the resolver even when the phone's port-53 DNS path is broken. Ordinary resolving is untouched: DoH is reached
+     * only after a failed system lookup, so a working phone never pays for it.
+     */
+    private val bootstrap: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(6, TimeUnit.SECONDS).readTimeout(6, TimeUnit.SECONDS).build()
+    private val doh: Dns = DnsOverHttps.Builder().client(bootstrap)
+        .url("https://cloudflare-dns.com/dns-query".toHttpUrl())
+        // Cloudflare's own IPs, so finding the DoH server itself needs no working DNS.
+        .bootstrapDnsHosts(InetAddress.getByName("1.1.1.1"), InetAddress.getByName("1.0.0.1"))
+        .build()
+    private val resilientDns: Dns = object : Dns {
+        override fun lookup(hostname: String): List<InetAddress> = try {
+            Dns.SYSTEM.lookup(hostname).ifEmpty { doh.lookup(hostname) }
+        } catch (e: UnknownHostException) {
+            // The phone couldn't resolve it; try over HTTPS, and keep the original failure if that can't either.
+            runCatching { doh.lookup(hostname) }.getOrElse { throw e }
+        }
+    }
+
+    /**
      * HTTP/1.1 only: on HTTP/2 OkHttp would carry every "connection" as a stream over one TCP socket,
      * and the point of many connections is many sockets.
      */
     val client: OkHttpClient = OkHttpClient.Builder()
         .protocols(listOf(Protocol.HTTP_1_1))
+        .dns(resilientDns)
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
