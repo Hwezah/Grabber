@@ -328,7 +328,7 @@ private fun ItemSheet(item: Item, onDismiss: () -> Unit) {
             if (item.state != State.Done && item.state != State.Running)
                 SheetRow(L.drawable.lucide_ic_zap, "Force start", { Downloads.forceStart(item.id); onDismiss() }, hint = "Start again from where it is, ahead of the queue")
             SheetRow(L.drawable.lucide_ic_copy, "Copy download link", { copy(item.url, "link") })
-            SheetRow(L.drawable.lucide_ic_clipboard_copy, "Copy download link + file name", { copy(item.url + "\n" + item.name, "link") })
+            SheetRow(L.drawable.lucide_ic_clipboard_copy, "Copy file name", { copy(item.name, "file name") })
             if (linkable) SheetRow(L.drawable.lucide_ic_rotate_cw, "Refresh link", { refreshing = !refreshing }, hint = "Paste a fresh link for the same file; it carries on")
             if (linkable && refreshing) RefreshLink(item) { refreshing = false }
             if (linkable && Rescue.pageOf(item) != null) {
@@ -506,7 +506,10 @@ private fun RefreshLink(item: Item, onDone: () -> Unit) {
                 val r = runCatching { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { com.hwezah.grabber.engine.Http.probe(url, item.headers) } }
                 busy = false
                 r.onSuccess { info ->
-                    if (item.size > 0 && info.size > 0 && info.size != item.size) {
+                    // The very same link is always accepted (the owner's ask): re-pasting it just retries, so the
+                    // size guard — which guards against pasting a different file — is skipped when the link is unchanged.
+                    val sameLink = url == item.url || info.finalUrl == item.url
+                    if (!sameLink && item.size > 0 && info.size > 0 && info.size != item.size) {
                         note = "That file is ${Fmt.bytes(info.size)}, not ${Fmt.bytes(item.size)}: a different file"
                     } else {
                         Downloads.edit(item.id) { it.copy(url = info.finalUrl, resumable = info.resumable || it.resumable, state = State.Queued, error = null) }
