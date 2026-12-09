@@ -144,7 +144,7 @@ object Torrents {
     /** Copies the finished files into Torrents/ in the chosen folder, keeping their subfolders, then frees the space. */
     private fun export(context: Context, ti: TorrentInfo, prio: Array<Priority>, dir: File): String {
         val tree = Prefs.folder ?: error("Choose a download folder in Settings")
-        val root = DocumentFile.fromTreeUri(context, Uri.parse(tree)) ?: error("Can't open the download folder")
+        val root = Folders.home(context, tree) ?: error("Can't open the download folder")
         val cat = root.findFile("Torrents")?.takeIf { it.isDirectory } ?: root.createDirectory("Torrents") ?: error("Can't write to the download folder")
         val fs = ti.files()
         var first: Uri? = null

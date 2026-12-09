@@ -8,9 +8,56 @@ import com.hwezah.grabber.engine.Category
 
 /** The download folder the user chose (Storage Access Framework), with one subfolder per category. */
 object Folders {
+    /** The hidden container folder, made inside the chosen folder when "Hide downloads" is on. A dot-directory, so the media scanner skips it and file managers leave it out of the default listing. */
+    const val HIDDEN_HOME = ".Grabber"
+
+    /**
+     * Where Grabber lays its Video/Audio/Browser layout inside the chosen [tree]: the chosen folder itself, or a hidden
+     * ".Grabber" folder inside it when [Prefs.hideDownloads] is on (made on demand, with a .nomedia marker). Every write,
+     * sort and tidy goes through here, so turning hiding on or off only changes this one folder. Null without a folder.
+     */
+    fun home(context: Context, tree: String): DocumentFile? {
+        val top = DocumentFile.fromTreeUri(context, Uri.parse(tree)) ?: return null
+        if (!Prefs.hideDownloads) return top
+        val hidden = synchronized(this) { top.findFile(HIDDEN_HOME)?.takeIf { it.isDirectory } ?: top.createDirectory(HIDDEN_HOME) } ?: return top
+        // Belt and braces: a dot-directory already hides its subtree, and a .nomedia keeps it out of the Gallery even if a manager un-hides dot-folders.
+        runCatching { if (hidden.findFile(".nomedia") == null) hidden.createFile("application/octet-stream", ".nomedia") }
+        return hidden
+    }
+
+    /**
+     * Move already-finished downloads between the visible chosen folder and the hidden ".Grabber" inside it when the
+     * owner flips "Hide downloads": the Video, Audio and Browser folders are poured across (same-tree moves, no copy),
+     * and the downloads list is pointed at the new places by [pour]. Returns how many files moved. Call off the main
+     * thread, and only when nothing is downloading, so a half-written .part isn't moved out from under the writer.
+     */
+    fun migrateHidden(context: Context, hide: Boolean): Int {
+        val tree = Prefs.folder ?: return 0
+        if (wrongRoot(tree)) return 0
+        val top = DocumentFile.fromTreeUri(context, Uri.parse(tree)) ?: return 0
+        if (!top.canWrite()) return 0
+        val hidden = synchronized(this) { top.findFile(HIDDEN_HOME)?.takeIf { it.isDirectory } ?: top.createDirectory(HIDDEN_HOME) } ?: return 0
+        if (hide) runCatching { if (hidden.findFile(".nomedia") == null) hidden.createFile("application/octet-stream", ".nomedia") }
+        val from = if (hide) top else hidden
+        val to = if (hide) hidden else top
+        var moved = 0
+        listOf("Video", "Audio", "Browser", "Torrents").forEach { cat ->
+            val src = from.findFile(cat)?.takeIf { it.isDirectory } ?: return@forEach
+            val dst = synchronized(this) { to.findFile(cat)?.takeIf { it.isDirectory } ?: to.createDirectory(cat) } ?: return@forEach
+            moved += pour(context, tree, src, dst)
+            if (src.listFiles().isEmpty()) src.delete()
+        }
+        // Showing again: drop the emptied hidden folder (only its .nomedia left).
+        if (!hide && hidden.listFiles().orEmpty().all { it.name == ".nomedia" }) {
+            hidden.findFile(".nomedia")?.delete()
+            hidden.delete()
+        }
+        return moved
+    }
+
     /** A new empty file in [category]'s subfolder, renamed "name (2).ext" if the name is taken. Null without a folder. */
     fun create(context: Context, tree: String, category: Category, name: String, part: Boolean = false, browser: Boolean = false): Uri? {
-        val top = DocumentFile.fromTreeUri(context, Uri.parse(tree)) ?: return null
+        val top = home(context, tree) ?: return null
         if (!top.canWrite()) return null
         // From Grabber's browser: Browser/Video, Browser/Audio… Anything else unusual joins Browser/Other, so the top stays clean.
         // Only Video and Audio live at the top; everything else joins Browser/Documents, Images or Other.
@@ -97,7 +144,7 @@ object Folders {
         val movie = if (ep == null && !youtube) names.firstNotNullOfOrNull { film(it) } else null
         if (ep == null && movie == null && !youtube) return doc
         return try {
-            val root = DocumentFile.fromTreeUri(context, Uri.parse(tree)) ?: return doc
+            val root = home(context, tree) ?: return doc
             val video = root.findFile(Category.Video.folder)?.takeIf { it.isDirectory } ?: return doc
             val id = DocumentsContract.getDocumentId(doc)
             val videoId = DocumentsContract.getDocumentId(video.uri)
@@ -127,7 +174,7 @@ object Folders {
         val tree = Prefs.folder ?: return
         // Inside Grabber!/Video these would make Video/Video…: wait for the right folder.
         if (wrongRoot(tree)) return
-        val root = DocumentFile.fromTreeUri(context, Uri.parse(tree)) ?: return
+        val root = home(context, tree) ?: return
         if (!root.canWrite()) return
         FIXED.forEach { p ->
             var d: DocumentFile? = root
@@ -139,7 +186,7 @@ object Folders {
     fun flattenMovies(context: Context) {
         val tree = Prefs.folder ?: return
         if (wrongRoot(tree)) return
-        val root = DocumentFile.fromTreeUri(context, Uri.parse(tree)) ?: return
+        val root = home(context, tree) ?: return
         val movies = root.findFile("Video")?.findFile("Movies")?.takeIf { it.isDirectory } ?: return
         fun idOf(d: String?) = d?.let { runCatching { DocumentsContract.getDocumentId(Uri.parse(it)) }.getOrNull() }
         movies.listFiles().filter { it.isDirectory }.forEach { sub ->
@@ -219,7 +266,7 @@ object Folders {
     fun tidyRoot(context: Context) {
         val tree = Prefs.folder ?: return
         if (wrongRoot(tree)) return
-        val root = DocumentFile.fromTreeUri(context, Uri.parse(tree)) ?: return
+        val root = home(context, tree) ?: return
         if (!root.canWrite()) return
         val home = mapOf("Video" to "Video", "Movies" to "Video/Movies", "Shows" to "Video/Shows", "YouTube" to "Video/YouTube", "Audio" to "Audio", "Browser" to "Browser")
         val legacyTop = mapOf("Documents" to "Browser/Documents", "Images" to "Browser/Images", "Other" to "Browser/Other", "Archives" to "Browser/Other", "Torrents" to "Browser/Other")
@@ -277,7 +324,7 @@ object Folders {
     fun mergeDuplicates(context: Context) {
         val tree = Prefs.folder ?: return
         if (wrongRoot(tree)) return
-        val root = DocumentFile.fromTreeUri(context, Uri.parse(tree)) ?: return
+        val root = home(context, tree) ?: return
         val dirs = root.listFiles().filter { it.isDirectory }
         Category.entries.map { it.folder }.forEach { real ->
             val copies = dirs.filter { d -> d.name?.let { Regex("""^${Regex.escape(real)} \(\d+\)$""").matches(it) } == true }
@@ -314,7 +361,7 @@ object Folders {
     fun shelveAll(context: Context): Int {
         val tree = Prefs.folder ?: return 0
         if (wrongRoot(tree)) return 0
-        val root = DocumentFile.fromTreeUri(context, Uri.parse(tree)) ?: return 0
+        val root = home(context, tree) ?: return 0
         val video = root.findFile(Category.Video.folder)?.takeIf { it.isDirectory } ?: return 0
         lastProblem = null
         var moved = 0

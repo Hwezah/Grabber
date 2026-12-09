@@ -33,6 +33,14 @@ object Prefs {
     var folder by mutableStateOf<String?>(null)
         private set
 
+    /**
+     * Keep finished downloads out of the Gallery and hidden from file managers' default view: Grabber lays its usual
+     * Video/Audio/Browser layout inside a hidden ".Grabber" folder (a dot-directory the media scanner skips and file
+     * managers hide) within the chosen folder, instead of straight in it. Off by default — downloads stay shown.
+     */
+    var hideDownloads by mutableStateOf(false)
+        private set
+
     var wifiOnly by mutableStateOf(false)
         private set
     var autoRetry by mutableStateOf(true)
@@ -126,6 +134,7 @@ object Prefs {
         sniffMedia = sp.getBoolean("sniffMedia", true)
         darkPages = sp.getBoolean("darkPages", true)
         blockRedirects = sp.getBoolean("blockRedirects", true)
+        hideDownloads = sp.getBoolean("hideDownloads", false)
     }
 
     fun useAccent(name: String, save: Boolean = true) {
@@ -154,4 +163,5 @@ object Prefs {
     fun useParallel(v: Int) { parallel = v; sp.edit().putInt("parallel", v).apply() }
     fun useSpeedLimit(v: Long) { speedLimit = v; sp.edit().putLong("speedLimit", v).apply() }
     fun useFolder(v: String?) { folder = v; sp.edit().putString("folder", v).apply() }
+    fun useHideDownloads(v: Boolean) { hideDownloads = v; sp.edit().putBoolean("hideDownloads", v).apply() }
 }

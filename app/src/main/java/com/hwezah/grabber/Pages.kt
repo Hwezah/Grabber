@@ -60,6 +60,7 @@ import com.hwezah.grabber.design.frost
 @Composable
 fun SettingsPage() {
     val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
     var sheet by remember { mutableStateOf<String?>(null) }
     Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
@@ -68,6 +69,26 @@ fun SettingsPage() {
             Overline("Downloads")
             Group {
                 FolderRow()
+                SettingRow("Hide downloads", "Keep files out of the Gallery and hidden from file managers — saved in a hidden .Grabber folder inside your download folder. Shown by default.") {
+                    Toggle(Prefs.hideDownloads, { on ->
+                        val busy = Downloads.items.value.any { it.state == State.Running || it.state == State.Queued }
+                        if (busy) android.widget.Toast.makeText(context, "Finish or pause downloads first", android.widget.Toast.LENGTH_SHORT).show()
+                        else {
+                            Prefs.useHideDownloads(on)
+                            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                val n = Folders.migrateHidden(context, on)
+                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                    android.widget.Toast.makeText(
+                                        context,
+                                        if (on) (if (n > 0) "Downloads hidden" else "New downloads will be hidden")
+                                        else (if (n > 0) "Downloads shown again" else "New downloads will be shown"),
+                                        android.widget.Toast.LENGTH_SHORT,
+                                    ).show()
+                                }
+                            }
+                        }
+                    })
+                }
                 ChipRow("Connections per file", listOf(8, 16, 32, 48, 64).map { it to "$it" }, Prefs.connections, Prefs::useConnections)
                 ChipRow("Downloads at the same time", (1..5).map { it to "$it" }, Prefs.parallel, Prefs::useParallel)
                 ChipRow("Speed limit", listOf(0L to "Off", 1L to "1 MB/s", 5L to "5 MB/s", 10L to "10 MB/s").map { (mb, l) -> mb * 1024 * 1024 to l }, Prefs.speedLimit, Prefs::useSpeedLimit)
