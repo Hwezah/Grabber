@@ -50,6 +50,14 @@ class BTab(val id: Long, val incognito: Boolean = false) {
     @Volatile var ua: String = ""
     /** A jump to another site that was stopped, offered with "Open anyway". */
     var stopped by mutableStateOf<String?>(null)
+    /** The main page's load failed (no DNS, connection reset, a timeout, an HTTP or TLS error): the reason to show over
+     *  the blank, with Retry — WebView otherwise leaves a silent white page with the address still in the bar. Cleared
+     *  when a new load starts or a page shows. */
+    var failed by mutableStateOf<String?>(null)
+    /** The page's saved back/forward history ([WebView.saveState]), kept when its WebView is given back to free memory
+     *  or crashes, so a rebuild restores the whole history and Back still works. Consumed on rebuild; cleared on a
+     *  typed address, so a stale history is never restored over a fresh load. */
+    @Volatile var state: android.os.Bundle? = null
     /** One address let through after "Open anyway". */
     var pass: String? = null
     /** When the viewer last opened an address here (typed, a bookmark): the page's own redirects on its way in go through. */
@@ -82,6 +90,8 @@ object Browser {
     val canBack: Boolean get() = tab.canBack
     val canForward: Boolean get() = tab.canForward
     val blocked: Int get() = tab.blocked
+    /** Why the current tab's main page failed to load, to show over the blank with Retry; null when it loaded. */
+    val failed: String? get() = tab.failed
     val found: androidx.compose.runtime.snapshots.SnapshotStateList<Sniffed> get() = tab.found
     /** Goes up each time a page scrolls: the tab bar shows while it does. */
     var scrollTick by mutableIntStateOf(0)
@@ -340,6 +350,8 @@ object Browser {
     private fun revive(t: BTab, url: String) {
         if (t !in tabs) return
         kill(t)
+        // A fresh load of [url], not the old history restored over it: the page that wouldn't start is the one to drop.
+        t.state = null
         t.url = url
         t.openedAt = System.currentTimeMillis()
         rebuilt++
@@ -352,7 +364,13 @@ object Browser {
     }
 
     private fun trimPages(keep: BTab) {
-        tabs.filter { it.web != null && it !== keep }.sortedByDescending { it.usedAt }.drop(MAX_LIVE - 1).forEach { kill(it) }
+        tabs.filter { it.web != null && it !== keep }.sortedByDescending { it.usedAt }.drop(MAX_LIVE - 1).forEach { saveState(it); kill(it) }
+    }
+
+    /** Keep [t]'s back/forward history before its page is given back or destroyed, so a rebuild restores it ([view]). */
+    private fun saveState(t: BTab) {
+        val w = t.web ?: return
+        runCatching { android.os.Bundle().let { if (w.saveState(it) != null) t.state = it } }
     }
 
     /** A page engine that stays hung through three reports in a row is ended, so its pages are rebuilt, not left black. */
@@ -384,7 +402,18 @@ object Browser {
     private fun sizeOf(url: String, headers: Map<String, String>): Long = runCatching {
         val b = okhttp3.Request.Builder().url(url).head()
         headers.forEach { (k, v) -> runCatching { b.header(k, v) } }
-        com.hwezah.grabber.engine.Http.client.newCall(b.build()).execute().use { r -> if (r.isSuccessful) r.header("Content-Length")?.toLongOrNull() ?: -1 else -1 }
+        val head = com.hwezah.grabber.engine.Http.client.newCall(b.build()).execute().use { r -> if (r.isSuccessful) r.header("Content-Length")?.toLongOrNull() ?: -1 else -1 }
+        if (head > 0) return@runCatching head
+        // Many CDNs don't answer HEAD, or send no length on it. A one-byte ranged GET comes back "206 Content-Range:
+        // bytes 0-0/<total>", so the size is read from the header without pulling the body.
+        val g = okhttp3.Request.Builder().url(url).header("Range", "bytes=0-0")
+        headers.forEach { (k, v) -> runCatching { g.header(k, v) } }
+        com.hwezah.grabber.engine.Http.client.newCall(g.build()).execute().use { r ->
+            if (!r.isSuccessful) -1L
+            else r.header("Content-Range")?.substringAfterLast('/')?.trim()?.toLongOrNull()
+                ?: r.header("Content-Length")?.toLongOrNull()?.takeIf { r.code != 206 }
+                ?: -1L
+        }
     }.getOrDefault(-1)
 
     private fun length(sec: Double): String {
@@ -477,7 +506,15 @@ object Browser {
         t.adopt = null
         val w = adopted ?: WebView(context).also { prepare(it, t.incognito) }
         finishView(context, w, t)
-        if (t.url.isNotEmpty() && adopted == null) w.loadUrl(t.url)
+        if (adopted == null) {
+            // A page given back for memory (or a crashed one) is rebuilt with its whole history, so Back still walks it;
+            // restoreState reloads the current page itself. Only a fresh load (no saved history) falls back to the URL.
+            val saved = t.state
+            t.state = null
+            if (saved == null || w.restoreState(saved) == null) {
+                if (t.url.isNotEmpty()) w.loadUrl(t.url)
+            }
+        }
         if (adopted != null) {
             adopted.url?.takeIf { it.isNotBlank() && it != "about:blank" }?.let { t.url = it }
             t.title = adopted.title.orEmpty()
@@ -550,6 +587,8 @@ object Browser {
             // The page's renderer crashed or was killed for memory: rebuild this tab instead of closing the app.
             override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
                 if (fullScreen) runCatching { exitFull?.invoke() }
+                // Keep the back/forward history across the crash, so the rebuilt page restores it and Back still works.
+                runCatching { android.os.Bundle().let { if (view.saveState(it) != null) t.state = it } }
                 dead += view
                 runCatching { (view.parent as? ViewGroup)?.removeView(view) }
                 runCatching { view.destroy() }
@@ -594,11 +633,14 @@ object Browser {
                 t.loading = true
                 t.blocked = 0
                 t.stopped = null
+                t.failed = null
                 nav(t, view)
             }
 
             // Leftover ad boxes hidden as soon as the page shows, and again when it's done.
             override fun onPageCommitVisible(view: WebView, url: String) {
+                // Something painted, so there's no blank to explain — drop any earlier load-error note.
+                t.failed = null
                 if (Prefs.blockAds) runCatching { view.evaluateJavascript(AdBlock.HIDE_SCRIPT, null) }
             }
 
@@ -615,6 +657,25 @@ object Browser {
             override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
                 t.url = if (url == "about:blank") "" else url
                 nav(t, view)
+            }
+
+            // The main page failed to load (no DNS, refused, a timeout, a TLS handshake): WebView otherwise leaves a
+            // silent white page with the address still in the bar. Say why, with Retry. Resource and sub-frame errors
+            // (an ad script, a broken image) don't blank the page, so they're ignored.
+            override fun onReceivedError(view: WebView, request: WebResourceRequest, error: android.webkit.WebResourceError) {
+                if (!request.isForMainFrame) return
+                val desc = runCatching { error.description?.toString() }.getOrNull().orEmpty()
+                // A load we stopped ourselves (a blocked jump, a link taken as a download) aborts — not a failure to report.
+                if ("ERR_ABORTED" in desc || request.url.toString() == t.stopped) return
+                t.loading = false
+                t.failed = errorText(runCatching { error.errorCode }.getOrDefault(0), desc)
+            }
+
+            // A bad or untrusted certificate: the safe default is to never proceed, so the page stays blank — say so.
+            override fun onReceivedSslError(view: WebView, handler: android.webkit.SslErrorHandler, error: android.net.http.SslError) {
+                handler.cancel()
+                t.loading = false
+                t.failed = "This site's security certificate couldn't be trusted, so the page wasn't opened."
             }
         }
         w.webChromeClient = object : WebChromeClient() {
@@ -838,7 +899,7 @@ object Browser {
         tab.stopped = null
         // A page that's dead (engine killed, hung) is made anew on the tab's address rather than left black.
         val w = tab.web
-        if (w != null && w !in dead) { w.loadUrl(target); watchStart(tab, target) } else { tab.web = null; tab.url = target; rebuilt++ }
+        if (w != null && w !in dead) { w.loadUrl(target); watchStart(tab, target) } else { tab.web = null; tab.state = null; tab.url = target; rebuilt++ }
     }
 
     fun applySettings() {
@@ -891,5 +952,22 @@ object Browser {
         if (w == null || w in dead) { if (t.url.isNotBlank()) revive(t, t.url); return }
         w.reload()
         watchStart(t, t.url)
+    }
+
+    /** Try the failed page again: clear the note and reload the tab's address (a dead page is remade, [reload]). */
+    fun retry() {
+        tab.failed = null
+        reload()
+    }
+
+    /** A WebView load error as a plain sentence for the blank-page note. [code] is a WebViewClient.ERROR_* value. */
+    private fun errorText(code: Int, desc: String): String = when (code) {
+        WebViewClient.ERROR_HOST_LOOKUP -> "Couldn't find that site — check the address, or your connection."
+        WebViewClient.ERROR_CONNECT, WebViewClient.ERROR_IO -> "Couldn't reach the site. It may be down, or your connection dropped."
+        WebViewClient.ERROR_TIMEOUT -> "The site took too long to respond."
+        WebViewClient.ERROR_FAILED_SSL_HANDSHAKE -> "Couldn't set up a secure connection to the site."
+        WebViewClient.ERROR_UNSUPPORTED_SCHEME -> "This link isn't a web page the browser can open."
+        WebViewClient.ERROR_TOO_MANY_REQUESTS -> "The site is getting too many requests — try again in a moment."
+        else -> desc.takeIf { it.isNotBlank() }?.let { "The page couldn't be loaded ($it)." } ?: "The page couldn't be loaded."
     }
 }

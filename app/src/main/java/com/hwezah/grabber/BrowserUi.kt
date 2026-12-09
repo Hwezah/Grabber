@@ -43,6 +43,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -129,6 +130,21 @@ fun BrowserPage() {
                             if (Browser.trulyPrivate) ", and their cookies and sign-ins are forgotten when you close the last incognito tab." else ". This phone's WebView can't keep sign-ins apart: they're shared with your other tabs.",
                         Modifier.padding(start = 18.dp, end = 18.dp, top = 90.dp),
                     )
+                }
+                // The main page failed to load: over the blank page, say why with a Try Again — so a dropped connection
+                // or a dead site reads as a problem to retry, not a silent white page with the address still in the bar.
+                Browser.failed?.let { why ->
+                    Box(Modifier.fillMaxSize().background(Ink.bg).frost(RoundedCornerShape(0.dp), alpha = 0f, grain = 0.6f), contentAlignment = Alignment.Center) {
+                        Column(Modifier.fillMaxWidth().padding(horizontal = 32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(why, style = Type.body.copy(color = Ink.text), textAlign = TextAlign.Center)
+                            Tap({ Browser.retry() }, Modifier.padding(top = 18.dp), RoundedCornerShape(10.dp)) {
+                                Row(Modifier.frost(RoundedCornerShape(10.dp)).padding(horizontal = 20.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Lc(L.drawable.lucide_ic_rotate_cw, tint = Ink.red, size = 16.dp)
+                                    Text("  Try Again", style = Type.label.copy(color = Ink.red, fontWeight = FontWeight.SemiBold))
+                                }
+                            }
+                        }
+                    }
                 }
             }
         // Pull-to-refresh (as WatchHub's): a ring that eases down and fills as the page is drawn down from its top,
